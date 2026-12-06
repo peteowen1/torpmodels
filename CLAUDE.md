@@ -11,7 +11,7 @@ This file provides guidance to Claude Code when working in the torpmodels packag
 See [ARCHITECTURE.md](ARCHITECTURE.md) for full documentation, Mermaid diagrams, and model catalog.
 
 ### R Code (5 files)
-- `R/load_model.R` - All exported functions: `load_torp_model()`, `load_stat_model()`, `list_available_models()`, `check_model_cache()`, `clear_model_cache()`
+- `R/load_model.R` - The model loaders and cache helpers (exports also live in `model_meta.R`, `publish.R` and `versebus.R`): `load_torp_model()`, `load_stat_model()`, `list_available_models()`, `check_model_cache()`, `clear_model_cache()`
 - `R/torpmodels-package.R` - Package-level docs
 - `R/model_meta.R` - Provenance stamping for saved models (see Training Scripts below)
 - `R/publish.R` - Atomic model-group publishing (`publish_model_group()`)
@@ -67,23 +67,18 @@ Live models are exported as JSON for browser/Worker inference on inthegame-blog:
 Weather data is loaded from torpdata's `weather-data` release via `load_weather()`. Run `torp/data-raw/01-data/get_weather_data.R` to refresh it.
 
 ### Releasing Models
-```r
-piggyback::pb_upload("ep_model.rds", repo = "peteowen1/torpmodels", tag = "core-models")
-```
+Core EP/WP/shot models are released by `Rscript data-raw/train_models.R ...` (see Model Training Scripts above), which publishes through `publish_model_group()` (`R/publish.R`). Never upload a core model with a bare `piggyback::pb_upload()`: it skips the sidecar and manifest guards.
 
 ## Testing
 
-- `tests/testthat/test-load_model.R` — tests model loading, caching, and fallback behavior
 - `tests/testthat/test-train_lib.R` — sources `data-raw/lib/train_lib.R` directly (side-effect-free at source time); covers the WP recalibration/gate pure functions and the `train_core_models()` WP-branch wiring (all mocked, network-free)
-- `tests/testthat/test-model-cache.R`, `test-model_meta.R`, `test-publish.R`, `test-versebus.R`, `test-versebus-sync.R` — cover the caching, provenance-stamping, atomic-publish, and vendored-versebus paths respectively (run `ls tests/testthat/` for the current full list)
-
 ## CI/CD
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
 | `test-package.yml` | Push to `main`/`dev`, PR to `main`, manual | R CMD check on ubuntu-latest (R release) |
 
-Models themselves are trained manually and released ad-hoc via `piggyback::pb_upload()` — no automated training workflow.
+Models themselves are trained and released by hand (see Releasing Models); there is no automated training workflow in this repo.
 
 ## Known Issues
 - XGBoost models saved as RDS can be incompatible across XGBoost versions. Use `force_download = TRUE` to re-download.
