@@ -23,10 +23,15 @@ devtools::install_github("peteowen1/torpmodels")
 | `wp_model` | XGBoost (binary) | Win Probability from game state | ~100 KB |
 | `shot_ocat_mdl` | GAM (ordered categorical) | Shot outcome: miss/behind/goal | ~16 MB |
 | `match_gams` | GAM pipeline (5 models) | Sequential match predictions (xPoints → xScore diff → conv diff → score diff → win) | ~2 MB |
+| `wp_calibration` | Logit calibration sidecar | WP temporal recalibration, published with `wp_model` | <1 KB |
+| `match_margin_calibration` | Single-slope sidecar | Match margin recalibration, published with `match_gams` | <1 KB |
+| `match_xgb_pipeline` | XGBoost pipeline (5 models) | Match predictions, evaluation/comparison only | |
+| `shot_player_df` | Lookup table | Shot player IDs mapped to lumped factor levels, sidecar of `shot_ocat_mdl` | |
+| `xgb_win_model` | XGBoost | Legacy match win model | |
 
 ### Stat Models
 
-58 per-statistic GAM models for projecting individual player statistics, including goals, disposals, tackles, marks, clearances, and more.
+84 per-statistic GAM models (as of 2026-09-27; the count drifts as stats are added, so use `list_available_models()` for the current list) for projecting individual player statistics, including goals, disposals, tackles, marks, clearances, and more.
 
 ## Usage
 
