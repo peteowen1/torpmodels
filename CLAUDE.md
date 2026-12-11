@@ -47,7 +47,6 @@ It `devtools::load_all()`s dev torp (and dev torpmodels) itself — no separate 
 - `01-ep-model/train_ep_model_live_v2.R` - Live EP model (14 features; drops `lag_goal_x`, adds `phase_of_play` + `chain_action_num`) → `ep_model_live_v2.json`/`.rds`. Save/export happens before the Daicos-R6 sanity-check diagnostics, which are `tryCatch`-wrapped so a brittle hardcoded-match lookup can never undo the save.
 - `05-live-wp-model/train_live_wp_model.R` - Live WP model (GAM → `live_wp_lookup.json` lookup table for browser)
 - `05-live-wp-model/train_live_wp_chain_v4.R` - Chain-aware live WP export (possession-POV) → `wp-model-chain.json`
-- `convert_rda_to_rds.R` - Utility to convert legacy `.rda` model files to `.rds` format
 
 One script per live JSON artifact now (the superseded `train_ep_model_live.R` v1, `train_live_wp_chain.R`/`_v2.R`/`_v3.R`, and the experimental `train_live_wp_xgb.R` are deleted; git history retains them). Each envelope carries `trained_on`, `exported_at`, `torp_sha`, and `script` metadata.
 
