@@ -1055,10 +1055,12 @@ run_rolling_eval_parallel <- function(team_mdl_df,
     }
     xgb_data <- suppressMessages(do.call(xgb_trainer, xgb_call_args))
 
+    w_gam <- if (exists("MATCH_BLEND_WEIGHT", inherits = TRUE)) get("MATCH_BLEND_WEIGHT", inherits = TRUE) else 1.0
+    w_xgb <- 1 - w_gam
     ib_data <- xgb_data
-    ib_data$pred_tot_xscore <- 0.5 * ib_data$pred_tot_xscore + 0.5 * ib_data$xgb_pred_tot_xscore
-    ib_data$pred_xscore_diff <- 0.5 * ib_data$pred_xscore_diff + 0.5 * ib_data$xgb_pred_xscore_diff
-    ib_data$pred_score_diff <- 0.5 * ib_data$pred_score_diff + 0.5 * ib_data$xgb_pred_score_diff
+    ib_data$pred_tot_xscore <- w_gam * ib_data$pred_tot_xscore + w_xgb * ib_data$xgb_pred_tot_xscore
+    ib_data$pred_xscore_diff <- w_gam * ib_data$pred_xscore_diff + w_xgb * ib_data$xgb_pred_xscore_diff
+    ib_data$pred_score_diff <- w_gam * ib_data$pred_score_diff + w_xgb * ib_data$xgb_pred_score_diff
     ib_data$pred_win <- predict(gam_result$models$win, newdata = ib_data, type = "response")
 
     list(
@@ -1087,9 +1089,11 @@ run_rolling_eval_parallel <- function(team_mdl_df,
   xgb_preds <- dplyr::bind_rows(lapply(results, `[[`, "xgb")) |>
     dplyr::mutate(home_win = ifelse(margin > 0, 1, ifelse(margin == 0, 0.5, 0)),
                   home_team_chr = torp_replace_teams(as.character(home_team)))
+  w_gam_out <- if (exists("MATCH_BLEND_WEIGHT", inherits = TRUE)) get("MATCH_BLEND_WEIGHT", inherits = TRUE) else 1.0
+  w_xgb_out <- 1 - w_gam_out
   blend_preds <- gam_preds |>
-    dplyr::mutate(pred_win = 0.5 * gam_preds$pred_win + 0.5 * xgb_preds$pred_win,
-                  pred_margin = 0.5 * gam_preds$pred_margin + 0.5 * xgb_preds$pred_margin)
+    dplyr::mutate(pred_win = w_gam_out * gam_preds$pred_win + w_xgb_out * xgb_preds$pred_win,
+                  pred_margin = w_gam_out * gam_preds$pred_margin + w_xgb_out * xgb_preds$pred_margin)
   input_blend_preds <- dplyr::bind_rows(lapply(results, `[[`, "ib")) |>
     dplyr::mutate(home_win = ifelse(margin > 0, 1, ifelse(margin == 0, 0.5, 0)),
                   home_team_chr = torp_replace_teams(as.character(home_team)))
