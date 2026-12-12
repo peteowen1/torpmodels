@@ -500,10 +500,14 @@ wp_leverage_weight <- function(minutes_remaining, points_diff, ramp_mins = 20, m
 #'   Required by (and only used by) the `"leverage_interaction_v1"` form.
 #' @param form `"global"` (default), `"q4close_interaction"`, or
 #'   `"leverage_interaction_v1"`.
+#' @param zero_intercept Logical, default `FALSE`. When `TRUE`, pins the logit
+#'   intercept `a = 0` (and `a_q4c = 0`), preventing spurious possession-POV
+#'   intercept drift when calibrating symmetric win probabilities.
 #' @return `list(a, b, c, a_q4c, b_q4c, form)`.
 #' @keywords internal
 fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
-                               form = c("global", "q4close_interaction", "leverage_interaction_v1")) {
+                               form = c("global", "q4close_interaction", "leverage_interaction_v1"),
+                               zero_intercept = FALSE) {
   form <- match.arg(form)
   keep <- labels %in% c(0, 1)
   y <- labels[keep]
@@ -512,10 +516,17 @@ fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
   c_coef <- 0
 
   if (form == "global") {
-    fit <- stats::glm(y ~ x, family = stats::binomial())
-    co <- unname(stats::coef(fit))
-    a <- co[1]
-    b <- co[2]
+    if (isTRUE(zero_intercept)) {
+      fit <- stats::glm(y ~ 0 + x, family = stats::binomial())
+      co <- unname(stats::coef(fit))
+      a <- 0
+      b <- co[1]
+    } else {
+      fit <- stats::glm(y ~ x, family = stats::binomial())
+      co <- unname(stats::coef(fit))
+      a <- co[1]
+      b <- co[2]
+    }
     a_q4c <- 0
     b_q4c <- 0
     stopifnot(is.finite(a), is.finite(b), b > 0)
@@ -526,12 +537,21 @@ fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
     stopifnot(length(is_q4close) == length(labels))
     I <- as.numeric(is_q4close[keep])
     I[is.na(I)] <- 0
-    fit <- stats::glm(y ~ x * I, family = stats::binomial())
-    co <- stats::coef(fit)
-    a <- unname(co[["(Intercept)"]])
-    b <- unname(co[["x"]])
-    a_q4c <- unname(co[["I"]])
-    b_q4c <- unname(co[["x:I"]])
+    if (isTRUE(zero_intercept)) {
+      fit <- stats::glm(y ~ 0 + x + I(x * I), family = stats::binomial())
+      co <- stats::coef(fit)
+      a <- 0
+      b <- unname(co[["x"]])
+      a_q4c <- 0
+      b_q4c <- unname(co[["I(x * I)"]])
+    } else {
+      fit <- stats::glm(y ~ x * I, family = stats::binomial())
+      co <- stats::coef(fit)
+      a <- unname(co[["(Intercept)"]])
+      b <- unname(co[["x"]])
+      a_q4c <- unname(co[["I"]])
+      b_q4c <- unname(co[["x:I"]])
+    }
     # b > 0 keeps the out-of-cell map strictly monotone; b + b_q4c > 0 keeps
     # the in-cell map strictly monotone. WPA consumes DIFFERENCES of
     # consecutive predictions, so monotonicity is a hard requirement (D1).
@@ -543,11 +563,19 @@ fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
     }
     stopifnot(length(w) == length(labels))
     w_k <- w[keep]
-    fit <- stats::glm(y ~ x + I(w_k * x), family = stats::binomial())
-    co <- stats::coef(fit)
-    a <- unname(co[["(Intercept)"]])
-    b <- unname(co[["x"]])
-    c_coef <- unname(co[["I(w_k * x)"]])
+    if (isTRUE(zero_intercept)) {
+      fit <- stats::glm(y ~ 0 + x + I(w_k * x), family = stats::binomial())
+      co <- stats::coef(fit)
+      a <- 0
+      b <- unname(co[["x"]])
+      c_coef <- unname(co[["I(w_k * x)"]])
+    } else {
+      fit <- stats::glm(y ~ x + I(w_k * x), family = stats::binomial())
+      co <- stats::coef(fit)
+      a <- unname(co[["(Intercept)"]])
+      b <- unname(co[["x"]])
+      c_coef <- unname(co[["I(w_k * x)"]])
+    }
     a_q4c <- 0
     b_q4c <- 0
     # b > 0 keeps the w = 0 map strictly monotone; b + c > 0 keeps the w = 1
@@ -606,13 +634,20 @@ wp_cell_flag <- function(meta_cols, period = 4, margin_abs_max = 12) {
 #'   deduped rows without re-joining).
 #' @param cell One of `"all"` (default, no cell restriction before dedup) or
 #'   `"q4close"` (restrict to [wp_cell_flag()] before bucketing/deduping).
+#' @param sample Within-bucket row selection rule: `"mid"` (default, picks the
+#'   deterministic mid-bucket row `ceiling(n/2)` to avoid over-sampling
+#'   quarter-end/match-ending rows that biased `dplyr::last()`), or `"random"`
+#'   (uniform random row per bucket with optional `seed`).
+#' @param seed Optional integer seed used only when `sample = "random"`.
 #' @return Data frame, one row per kept `(match_id, bucket)`: `pred`,
 #'   `label_wp`, `match_id`, `bucket`, `period`, `points_diff`,
 #'   `est_match_elapsed`, `est_match_remaining` (`NA` if absent from
 #'   `meta_cols`).
 #' @keywords internal
-wp_dedup_observations <- function(preds, labels, meta_cols, cell = c("all", "q4close")) {
+wp_dedup_observations <- function(preds, labels, meta_cols, cell = c("all", "q4close"),
+                                  sample = c("mid", "random"), seed = 42L) {
   cell <- match.arg(cell)
+  sample <- match.arg(sample)
   d <- data.frame(
     pred = preds, label_wp = labels,
     period = meta_cols$period, points_diff = meta_cols$points_diff,
@@ -626,19 +661,25 @@ wp_dedup_observations <- function(preds, labels, meta_cols, cell = c("all", "q4c
   )
   d <- d[d$label_wp %in% c(0, 1), ]
   if (cell == "q4close") d <- d[wp_cell_flag(d), ]
+  if (nrow(d) == 0L) {
+    d$bucket <- numeric(0)
+    return(d[, c("match_id", "bucket", "label_wp", "pred", "period",
+                 "points_diff", "est_match_elapsed", "est_match_remaining")])
+  }
 
   d$bucket <- d$est_match_elapsed %/% 300
+  if (sample == "random" && !is.null(seed)) set.seed(seed)
+
+  # Unbiased mid-bucket (default) or random row per (match_id, bucket).
+  # Never dplyr::last(): taking the final row of each 5-min window over-sampled
+  # siren/match-ending plays and induced +0.09 intercept bias and c = +1.20
+  # overfitting on 2025 -> 2026 OOS WP.
   d |>
     dplyr::group_by(.data$match_id, .data$bucket) |>
-    dplyr::summarise(
-      label_wp = dplyr::last(.data$label_wp),
-      pred = dplyr::last(.data$pred),
-      period = dplyr::last(.data$period),
-      points_diff = dplyr::last(.data$points_diff),
-      est_match_elapsed = dplyr::last(.data$est_match_elapsed),
-      est_match_remaining = dplyr::last(.data$est_match_remaining),
-      .groups = "drop"
-    )
+    dplyr::slice(if (sample == "mid") ceiling(dplyr::n() / 2L) else sample.int(dplyr::n(), 1L)) |>
+    dplyr::ungroup() |>
+    dplyr::select("match_id", "bucket", "label_wp", "pred", "period",
+                  "points_diff", "est_match_elapsed", "est_match_remaining")
 }
 
 #' Fit a WP calibration on the shared dedup observation set (gate protocol
@@ -647,19 +688,26 @@ wp_dedup_observations <- function(preds, labels, meta_cols, cell = c("all", "q4c
 #' Builds the deduped observation set ([wp_dedup_observations()], `cell =
 #' "all"` -- the whole row set passed in, not restricted to Q4/close),
 #' derives the leverage weight on those deduped rows, and fits
-#' [fit_wp_calibration()] on them. [wp_gate_slope()] measures its slopes via
-#' the SAME dedup helper, so fit and gate are provably built from the same
-#' observation set.
+#' [fit_wp_calibration()] on them with `zero_intercept = TRUE` by default so
+#' symmetric possession-POV calibration does not drift intercept `a`.
+#' [wp_gate_slope()] measures its slopes via the SAME dedup helper, so fit and
+#' gate are provably built from the same observation set.
 #'
 #' @param preds,labels,meta_cols As [wp_dedup_observations()].
 #' @param form Passed to [fit_wp_calibration()], default
 #'   `"leverage_interaction_v1"`.
+#' @param zero_intercept Logical, default `TRUE`. Pins intercept `a = 0` to
+#'   prevent OOS intercept drift.
+#' @param sample Passed to [wp_dedup_observations()], default `"mid"`.
 #' @return See [fit_wp_calibration()].
 #' @keywords internal
-fit_wp_calibration_deduped <- function(preds, labels, meta_cols, form = "leverage_interaction_v1") {
-  dd <- wp_dedup_observations(preds, labels, meta_cols, cell = "all")
+fit_wp_calibration_deduped <- function(preds, labels, meta_cols,
+                                       form = "leverage_interaction_v1",
+                                       zero_intercept = TRUE,
+                                       sample = "mid") {
+  dd <- wp_dedup_observations(preds, labels, meta_cols, cell = "all", sample = sample)
   w <- wp_leverage_weight(dd$est_match_remaining / 60, dd$points_diff)
-  fit_wp_calibration(dd$pred, dd$label_wp, w = w, form = form)
+  fit_wp_calibration(dd$pred, dd$label_wp, w = w, form = form, zero_intercept = zero_intercept)
 }
 
 #' Apply a fitted WP calibration to raw predictions

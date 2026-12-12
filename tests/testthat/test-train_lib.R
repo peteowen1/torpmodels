@@ -222,17 +222,17 @@ test_that("wp_gate_slope: q4close cell filters to period 4 / |margin|<=12 and de
   expect_true(is.na(got))
 })
 
-test_that("wp_gate_slope q4close: keeps the LAST row per (match_id, bucket), not the first", {
+test_that("wp_gate_slope q4close: keeps the MID-BUCKET row per (match_id, bucket), not the last", {
   meta <- data.frame(
-    match_id = c("m1", "m1", "m2", "m2"),
+    match_id = c("m1", "m1", "m1", "m2", "m2", "m2"),
     period = 4, points_diff = 5,
-    est_match_elapsed = c(3300, 3300, 3300, 3300)
+    est_match_elapsed = rep(3300, 6)
   )
-  preds  <- c(0.9, 0.15, 0.1, 0.85)   # kept (last): m1 -> 0.15, m2 -> 0.85
-  labels <- c(1,   0,    0,   1)      # kept (last): m1 -> 0,    m2 -> 1
+  preds  <- c(0.9, 0.25, 0.15, 0.1, 0.75, 0.85) # kept (mid, index 2): m1 -> 0.25, m2 -> 0.75
+  labels <- c(1,   0,    1,    0,   1,    0)    # kept (mid, index 2): m1 -> 0,    m2 -> 1
 
   got <- env$wp_gate_slope(preds, labels, meta, cell = "q4close")
-  expected <- unname(stats::coef(stats::glm(c(0, 1) ~ stats::qlogis(c(0.15, 0.85)),
+  expected <- unname(stats::coef(stats::glm(c(0, 1) ~ stats::qlogis(c(0.25, 0.75)),
                                             family = stats::binomial()))[2])
   expect_equal(got, expected, tolerance = 1e-6)
 })
@@ -554,32 +554,38 @@ test_that("validate_wp_temporal_slope reports SE on a thin (< 150 deduped obs) q
 # --- Gate protocol v2 (FABLE-RECAL-PLAN.md §8): shared dedup helper, ---
 # --- cross-fitted gating ------------------------------------------------
 
-test_that("wp_dedup_observations dedups last-row-per-(match_id, bucket) uniformly across cells", {
+test_that("wp_dedup_observations dedups mid-bucket row per (match_id, bucket) uniformly across cells", {
   meta <- data.frame(
-    match_id = c("m1", "m1", "m2", "m3"),
-    period = c(4, 4, 4, 1),          # m3 not Q4
-    points_diff = c(5, 5, 20, 5),    # m2's |margin| > 12
-    est_match_elapsed = c(3300, 3300, 3300, 3300),  # m1's two rows share a bucket
-    est_match_remaining = c(100, 100, 100, 100)
+    match_id = c("m1", "m1", "m1", "m2", "m3"),
+    period = c(4, 4, 4, 4, 1),          # m3 not Q4
+    points_diff = c(5, 5, 5, 20, 5),    # m2's |margin| > 12
+    est_match_elapsed = rep(3300, 5),   # m1's three rows share a bucket
+    est_match_remaining = rep(100, 5)
   )
-  preds <- c(0.9, 0.2, 0.5, 0.5)
-  labels <- c(1, 0, 1, 0)
+  preds <- c(0.9, 0.4, 0.2, 0.5, 0.5)
+  labels <- c(1, 0, 1, 1, 0)
 
-  # "all": no cell restriction before dedup -- m1's two rows collapse to the
-  # LAST one, m2/m3 pass through untouched (no cell filter applied).
+  # "all": no cell restriction before dedup -- m1's three rows collapse to the
+  # MID-BUCKET row (index 2, pred = 0.4, label = 0), never the match-ending last row.
   got_all <- env$wp_dedup_observations(preds, labels, meta, cell = "all")
   expect_identical(nrow(got_all), 3L)
   expect_setequal(got_all$match_id, c("m1", "m2", "m3"))
   m1_row <- got_all[got_all$match_id == "m1", ]
-  expect_equal(m1_row$pred, 0.2)     # last row kept, not first
+  expect_equal(m1_row$pred, 0.4)
   expect_equal(m1_row$label_wp, 0)
 
   # "q4close": restricts to period == 4 & |margin| <= 12 BEFORE bucketing --
-  # only m1 survives the cell filter, then dedups to its one last row.
+  # only m1 survives the cell filter, then dedups to its mid-bucket row.
   got_q4c <- env$wp_dedup_observations(preds, labels, meta, cell = "q4close")
   expect_identical(nrow(got_q4c), 1L)
   expect_identical(got_q4c$match_id, "m1")
-  expect_equal(got_q4c$pred, 0.2)
+  expect_equal(got_q4c$pred, 0.4)
+
+  # "random" mode also returns exactly 1 row per bucket and is seed-reproducible
+  got_r1 <- env$wp_dedup_observations(preds, labels, meta, cell = "all", sample = "random", seed = 7L)
+  got_r2 <- env$wp_dedup_observations(preds, labels, meta, cell = "all", sample = "random", seed = 7L)
+  expect_identical(nrow(got_r1), 3L)
+  expect_equal(got_r1, got_r2)
 })
 
 test_that("wp_dedup_observations excludes draw rows (label 0.5) before bucketing/deduping", {
@@ -602,24 +608,25 @@ test_that("wp_dedup_observations carries est_match_remaining through (NA when ab
   expect_true(is.na(got_without$est_match_remaining))
 })
 
-test_that("fit_wp_calibration_deduped fits on the deduped set, not raw rows", {
-  # Two rows sharing a (match_id, bucket) must collapse to one observation
-  # before fitting -- a naive raw-row fit would see 2 rows for m1, the
+test_that("fit_wp_calibration_deduped fits on the deduped set with zero_intercept = TRUE by default", {
+  # Three rows sharing a (match_id, bucket) must collapse to one observation
+  # before fitting -- a naive raw-row fit would see 3 rows for m1, the
   # deduped fit sees 1. Cross-check against manually deduping + fitting.
   meta <- data.frame(
-    match_id = c("m1", "m1", "m2"),
+    match_id = c("m1", "m1", "m1", "m2"),
     period = 4L, points_diff = 0,
-    est_match_elapsed = c(0, 0, 0),
-    est_match_remaining = c(100, 100, 100)
+    est_match_elapsed = c(0, 0, 0, 0),
+    est_match_remaining = c(100, 100, 100, 100)
   )
-  preds <- c(0.3, 0.8, 0.6)
-  labels <- c(0, 1, 1)
+  preds <- c(0.9, 0.3, 0.8, 0.6)
+  labels <- c(1, 0, 1, 1)
 
   fit <- env$fit_wp_calibration_deduped(preds, labels, meta, form = "global")
 
   dd <- env$wp_dedup_observations(preds, labels, meta, cell = "all")
-  expect_identical(nrow(dd), 2L)   # m1 deduped to its last row + m2
-  expected <- env$fit_wp_calibration(dd$pred, dd$label_wp)
+  expect_identical(nrow(dd), 2L)   # m1 deduped to its mid-bucket row + m2
+  expected <- env$fit_wp_calibration(dd$pred, dd$label_wp, zero_intercept = TRUE)
+  expect_equal(fit$a, 0)
   expect_equal(fit$a, expected$a)
   expect_equal(fit$b, expected$b)
 })
@@ -744,7 +751,8 @@ test_that("calibrate = TRUE (default): fits + gates + saves wp_calibration.rds a
     list(preds = rep(0.6, 4), labels = c(0, 1, 0, 1), meta_cols = fake_meta)
   }
   env$fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
-                                     form = c("global", "q4close_interaction", "leverage_interaction_v1")) {
+                                     form = c("global", "q4close_interaction", "leverage_interaction_v1"),
+                                     zero_intercept = FALSE, ...) {
     form <- match.arg(form)
     if (form == "leverage_interaction_v1") {
       list(a = 0, b = 1.2, c = 0.3, form = "leverage_interaction_v1")
@@ -824,7 +832,8 @@ test_that("a score_wp_rows() abort inside the report-only in-progress-season dia
     list(preds = rep(0.6, 4), labels = c(0, 1, 0, 1), meta_cols = fake_meta)
   }
   env$fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
-                                     form = c("global", "q4close_interaction", "leverage_interaction_v1")) {
+                                     form = c("global", "q4close_interaction", "leverage_interaction_v1"),
+                                     zero_intercept = FALSE, ...) {
     form <- match.arg(form)
     if (form == "leverage_interaction_v1") {
       list(a = 0, b = 1.2, c = 0.3, form = "leverage_interaction_v1")
@@ -891,7 +900,8 @@ test_that("slope_gate = FALSE warns loudly but never calls validate_wp_temporal_
   }
   leverage_fit_requested <- FALSE
   env$fit_wp_calibration <- function(preds, labels, is_q4close = NULL, w = NULL,
-                                     form = c("global", "q4close_interaction", "leverage_interaction_v1")) {
+                                     form = c("global", "q4close_interaction", "leverage_interaction_v1"),
+                                     zero_intercept = FALSE, ...) {
     form <- match.arg(form)
     if (form == "leverage_interaction_v1") {
       leverage_fit_requested <<- TRUE
