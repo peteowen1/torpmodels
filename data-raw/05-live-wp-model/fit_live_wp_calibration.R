@@ -239,7 +239,12 @@ wp_gate_cell_diagnostics(cf$oof_preds, cf$oof_labels, cf$oof_meta, label = "pool
 
 # --- 8. Pass: full gate-season refit (shipped artifact) -----------------------
 
-calib <- fit_wp_calibration_deduped(gate_preds, gate_labels, gate_meta, form = "leverage_interaction_v1")
+calib <- fit_wp_calibration_deduped(
+  gate_preds, gate_labels, gate_meta,
+  form = "leverage_interaction_v1",
+  zero_intercept = TRUE
+)
+stopifnot(abs(calib$a) < 1e-6)
 cli::cli_inform("Full gate-season refit (shipped): a = {round(calib$a, 4)}, b = {round(calib$b, 4)}, c = {round(calib$c, 4)}")
 
 w_shipped <- wp_leverage_weight(gate_meta$est_match_remaining / 60, gate_meta$points_diff)
@@ -276,8 +281,12 @@ jsonlite::write_json(live_wp_calibration, out_path, auto_unbox = TRUE, digits = 
 cli::cli_alert_success("Saved: {out_path}")
 
 reloaded <- jsonlite::fromJSON(out_path, simplifyVector = TRUE)
-stopifnot(identical(reloaded$form, calib$form), is.finite(reloaded$a), is.finite(reloaded$b))
-cli::cli_alert_success("Reload verification passed.")
+stopifnot(
+  identical(reloaded$form, calib$form),
+  is.finite(reloaded$a), abs(reloaded$a) < 1e-6,
+  is.finite(reloaded$b)
+)
+cli::cli_alert_success("Reload verification passed (zero-intercept a = {reloaded$a}).")
 
 if (upload) {
   cli::cli_h2("Publishing live_wp_calibration.json to torpmodels core-models")
