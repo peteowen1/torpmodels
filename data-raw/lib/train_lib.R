@@ -1270,7 +1270,9 @@ train_core_models <- function(models = c("ep", "wp", "shot"),
       # data, same recipe" now that the gate has passed (or been
       # overridden), not a second measurement.
       calib <- fit_wp_calibration_deduped(temporal$preds, temporal$labels, temporal$meta_cols,
-                                          form = "leverage_interaction_v1")
+                                          form = "leverage_interaction_v1",
+                                          zero_intercept = TRUE)
+      stopifnot(abs(calib$a) < 1e-6)
       cli::cli_inform("Full gate-season refit (shipped): a = {round(calib$a, 4)}, b = {round(calib$b, 4)}, c = {round(calib$c, 4)}")
 
       # Cell-boundary discontinuity -- N/A for the leverage form by
