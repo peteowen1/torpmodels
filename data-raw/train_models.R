@@ -85,7 +85,7 @@ if (length(unknown_flags) > 0) {
   stop("Unknown flag(s): ", paste(unknown_flags, collapse = ", "), call. = FALSE)
 }
 
-valid_models <- c("ep", "wp", "shot")
+valid_models <- c("ep", "wp", "shot", "shot_v2")
 model_names <- args
 if (length(model_names) == 0) {
   model_names <- valid_models
