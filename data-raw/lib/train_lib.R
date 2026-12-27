@@ -1054,6 +1054,49 @@ fit_shot <- function(seasons = default_training_seasons()) {
   list(model = shot_ocat_mdl, shot_player_df = shot_player_df)
 }
 
+#' Fit Dual-Track Shot Model v2 + Week-by-Week AFL Finishing Ratings
+#'
+#' Loads PBP, raw chains, weather (roof-masked), and player details across
+#' `seasons`, builds leak-free pre-shot features via
+#' `torp::prepare_shot_v2_features()`, fits `torp::train_shot_model_v2()`, and
+#' computes both the current AFL Finishing Ratings leaderboard and round-by-round
+#' weekly trajectories via `torp::calculate_kicking_ratings()`.
+#'
+#' @param seasons Integer vector of seasons to train on.
+#' @return `list(model, kicker_ratings, n_shots, n_matches)`
+#' @keywords internal
+fit_shot_v2 <- function(seasons = default_training_seasons()) {
+  cli::cli_inform("Loading PBP, raw chains, weather & player details for Shot Model v2 ({min(seasons)}-{max(seasons)})...")
+  weather <- tryCatch(torp::load_weather(), error = function(e) NULL)
+  pds <- tryCatch(torp::load_player_details(seasons = seasons), error = function(e) NULL)
+
+  shots_list <- lapply(seasons, function(yr) {
+    pbp <- torp::load_pbp(seasons = yr, rounds = TRUE)
+    ch  <- tryCatch(torp::load_chains(seasons = yr, rounds = TRUE), error = function(e) NULL)
+    torp::prepare_shot_v2_features(pbp, chains = ch, weather = weather, player_details = pds, shots_only = TRUE)
+  })
+  shots_all <- data.table::rbindlist(shots_list, use.names = TRUE, fill = TRUE)
+  data.table::setorder(shots_all, utc_ts, match_id, period, display_order)
+  cli::cli_inform("Prepared {nrow(shots_all)} shots across {length(unique(shots_all$match_id))} matches. Training Shot Model v2...")
+
+  mdl <- torp::train_shot_model_v2(shots_all, n_cv_folds = 5L, nthread = 6L, seed = 42L)
+  cli::cli_inform("Shot Model v2 OOF mLogLoss: Track A = {round(mdl$oof_metrics$track_a_mlogloss, 5)} | Track B (GH7) = {round(mdl$oof_metrics$track_b_gh_mlogloss, 5)}")
+
+  kicker_ratings <- torp::calculate_kicking_ratings(
+    shots_all, model = mdl, p_geo = mdl$oof_p_geo, min_shots = 15L
+  )
+  # Strip OOF prediction matrix before saving so shot_v2_mdl.rds stays compact (~3-5 MB)
+  mdl$oof_p_geo <- NULL
+  cli::cli_inform("Computed AFL Finishing Ratings (100% OOF Track A): {nrow(kicker_ratings$leaderboard)} ranked players, {nrow(kicker_ratings$weekly)} weekly rows.")
+
+  list(
+    model = mdl,
+    kicker_ratings = kicker_ratings,
+    n_shots = nrow(shots_all),
+    n_matches = length(unique(shots_all$match_id))
+  )
+}
+
 #' Repoint every formula / terms environment inside a fitted model
 #'
 #' A formula built inside a function carries that function's frame; saving the
@@ -1114,7 +1157,7 @@ train_core_models <- function(models = c("ep", "wp", "shot"),
                               slope_gate = TRUE,
                               calibrate = TRUE,
                               output_dir = file.path("inst", "models", "core")) {
-  models <- match.arg(models, c("ep", "wp", "shot"), several.ok = TRUE)
+  models <- match.arg(models, c("ep", "wp", "shot", "shot_v2"), several.ok = TRUE)
   wp_ep_source <- match.arg(wp_ep_source, c("cv", "insample"))
 
   if (wp_ep_source == "insample" && upload) {
@@ -1400,6 +1443,37 @@ train_core_models <- function(models = c("ep", "wp", "shot"),
     saveRDS(shot_fit$shot_player_df, file.path(output_dir, "shot_player_df.rds"))
     if (upload) torpmodels::publish_model_group("shot", output_dir)
     results$shot <- shot_meta
+  }
+
+  if ("shot_v2" %in% models) {
+    cli::cli_h2("Training Dual-Track Shot Model v2")
+    sv2_fit <- fit_shot_v2(seasons)
+    sv2_meta <- torpmodels:::build_model_meta(
+      "shot_v2", seasons,
+      list(
+        architecture = "dual_track_v2",
+        track_a = "physics_2d_gauss + xgb_3cls + xgb_phys_offset + xgb_2stage",
+        track_b = "round_irls_re_gh7 + kalman_ekf + two_horizon_ewma + ctx_bayes + xgb_resid + rookie_cal",
+        irls_tau = torp:::SHOT_V2_IRLS_TAU,
+        kf_rho = torp:::SHOT_V2_KF_RHO,
+        kf_q_yr = torp:::SHOT_V2_KF_Q_YR
+      ),
+      torp:::.shot_v2_num_geo_cols(),
+      cv_metric = sv2_fit$model$oof_metrics$track_b_gh_mlogloss,
+      n_rows = sv2_fit$n_shots,
+      n_matches = sv2_fit$n_matches,
+      extra = list(
+        script = "train_models.R",
+        track_a_oof_mlogloss = sv2_fit$model$oof_metrics$track_a_mlogloss,
+        track_b_gh_oof_mlogloss = sv2_fit$model$oof_metrics$track_b_gh_mlogloss
+      )
+    )
+    saveRDS(torpmodels:::stamp_model_meta(sv2_fit$model, sv2_meta),
+            file.path(output_dir, "shot_v2_mdl.rds"))
+    saveRDS(torpmodels:::stamp_model_meta(sv2_fit$kicker_ratings, sv2_meta),
+            file.path(output_dir, "shot_v2_kicker_ratings.rds"))
+    if (upload) torpmodels::publish_model_group("shot_v2", output_dir)
+    results$shot_v2 <- sv2_meta
   }
 
   results

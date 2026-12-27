@@ -18,10 +18,11 @@
 
 #' @noRd
 .MODEL_GROUPS <- list(
-  ep    = "ep_model.rds",
-  wp    = c("wp_model.rds", "wp_calibration.rds"),
-  shot  = c("shot_ocat_mdl.rds", "shot_player_df.rds"),
-  match = c("match_gams.rds", "match_xgb_pipeline.rds", "match_margin_calibration.rds")
+  ep      = "ep_model.rds",
+  wp      = c("wp_model.rds", "wp_calibration.rds"),
+  shot    = c("shot_ocat_mdl.rds", "shot_player_df.rds"),
+  shot_v2 = c("shot_v2_mdl.rds", "shot_v2_kicker_ratings.rds"),
+  match   = c("match_gams.rds", "match_xgb_pipeline.rds", "match_margin_calibration.rds")
 )
 
 #' Publish a model group to a GitHub release as an atomic unit
