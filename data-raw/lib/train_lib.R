@@ -1097,6 +1097,182 @@ fit_shot_v2 <- function(seasons = default_training_seasons()) {
   )
 }
 
+#' Load honest pre-match expected home margin (`pred_margin`) for structural WP
+#'
+#' Strictly as-of: reads `backfill_predictions_<season>.parquet` for seasons
+#' before `torp:::LIVE_LOCK_FIRST_SEASON` (never the hindsight `predictions_2021-2025`
+#' files) and `torp::load_predictions()` for live-locked seasons
+#' `>= LIVE_LOCK_FIRST_SEASON`, restricted to `seasons`.
+#'
+#' @param seasons Integer vector of seasons to cover.
+#' @return Data frame with columns `match_id` and `pred_margin`.
+#' @keywords internal
+load_wp_prematch_preds <- function(seasons) {
+  seasons <- sort(unique(as.integer(seasons)))
+  live_first <- torp:::LIVE_LOCK_FIRST_SEASON
+  bf_seasons <- seasons[seasons < live_first]
+  live_seasons <- seasons[seasons >= live_first]
+
+  parts <- list()
+  if (length(bf_seasons) > 0L) {
+    local_dir <- torp::get_local_data_dir()
+    bf_local <- list()
+    if (!is.null(local_dir) && dir.exists(local_dir)) {
+      for (yr in bf_seasons) {
+        p <- file.path(local_dir, sprintf("backfill_predictions_%d.parquet", yr))
+        if (file.exists(p)) {
+          d <- arrow::read_parquet(p, col_select = c("match_id", "pred_margin"))
+          d$season <- yr
+          bf_local[[as.character(yr)]] <- as.data.frame(d)
+        }
+      }
+    }
+    if (length(bf_local) > 0L) {
+      parts$backfill <- do.call(rbind, bf_local)
+    } else {
+      bf <- torp:::.load_honest_backfill_predictions(columns = c("match_id", "pred_margin"))
+      bf$season <- suppressWarnings(as.integer(substr(as.character(bf$match_id), 5, 8)))
+      bf <- bf[bf$season %in% bf_seasons, , drop = FALSE]
+      parts$backfill <- as.data.frame(bf)
+    }
+  }
+
+  if (length(live_seasons) > 0L) {
+    lp <- torp::load_predictions(seasons = live_seasons, rounds = TRUE)
+    if (!is.null(lp) && nrow(lp) > 0L) {
+      parts$live <- data.frame(
+        match_id = as.character(lp$match_id),
+        pred_margin = as.numeric(lp$pred_margin),
+        stringsAsFactors = FALSE
+      )
+    }
+  }
+
+  if (length(parts) == 0L) {
+    cli::cli_abort("No honest pre-match predictions available for seasons {min(seasons)}-{max(seasons)}.")
+  }
+  out <- do.call(rbind, lapply(parts, function(df) {
+    data.frame(
+      match_id = as.character(df$match_id),
+      pred_margin = as.numeric(df$pred_margin),
+      stringsAsFactors = FALSE
+    )
+  }))
+  out <- out[!is.na(out$match_id) & !is.na(out$pred_margin), , drop = FALSE]
+  out <- out[!duplicated(out$match_id), , drop = FALSE]
+  rownames(out) <- NULL
+  out
+}
+
+#' Fit the AFL structural (home-frame) dual-track WP model
+#'
+#' Joins honest pre-match `pred_margin` onto cleaned PBP via
+#' `torp::add_wp_prematch_strength()` and fits `torp::train_wp_structural()`.
+#'
+#' @param model_data_epv Output of [load_training_pbp()].
+#' @param pre_match Data frame with `match_id` and `pred_margin` (from
+#'   [load_wp_prematch_preds()]).
+#' @param method Structural WP backend: `"brownian"` (default) or `"xgboost"`.
+#' @param use_possession Logical, default `FALSE`.
+#' @param min_coverage Minimum pre-match match coverage fraction (default `0.80`
+#'   to accommodate 2022 R1-R3 warm-up matches missing from honest backfill).
+#' @param nfolds Integer match-grouped CV folds (default `5L`).
+#' @param seed Random seed (default `42L`).
+#' @return A `torp_wp_structural` model object.
+#' @keywords internal
+fit_wp_structural <- function(model_data_epv,
+                              pre_match,
+                              method = c("brownian", "xgboost"),
+                              use_possession = FALSE,
+                              min_coverage = 0.80,
+                              nfolds = 5L,
+                              seed = 42L) {
+  method <- match.arg(method)
+  pbp_j <- torp::add_wp_prematch_strength(
+    model_data_epv, pre_match, min_coverage = min_coverage, drop_missing = TRUE
+  )
+  torp::train_wp_structural(
+    pbp_j, method = method, use_possession = use_possession,
+    nfolds = nfolds, seed = seed
+  )
+}
+
+#' Temporal holdout variant for structural WP (strictly trained < gate_season)
+#'
+#' Trains EP and structural WP strictly on `season < gate_season`, scores
+#' `gate_season` honestly out-of-sample for both Track B (`wp_full`, with
+#' pre-match `pred_margin`) and Track A (`wp_neutral`, `team_agnostic = TRUE`).
+#'
+#' @param model_data_epv Output of [load_training_pbp()] (full window).
+#' @param pre_match Honest pre-match predictions (`match_id`, `pred_margin`).
+#' @param gate_season Held-out integer season (`max(seasons)`).
+#' @param method Structural WP backend (`"brownian"` default).
+#' @param use_possession Logical, default `FALSE`.
+#' @param threat_mode Post-hoc EPV threat mode (`"epv_shift"` default).
+#' @param params_ep EP xgboost params, default [ep_params()].
+#' @return `list(preds, preds_neutral, labels, meta_cols, model)` for `gate_season`.
+#' @keywords internal
+fit_wp_structural_temporal_variant <- function(model_data_epv,
+                                               pre_match,
+                                               gate_season,
+                                               method = c("brownian", "xgboost"),
+                                               use_possession = FALSE,
+                                               threat_mode = c("epv_shift", "exact5", "board_only"),
+                                               params_ep = ep_params()) {
+  method <- match.arg(method)
+  threat_mode <- match.arg(threat_mode)
+  data <- model_data_epv
+  if (!"season" %in% names(data)) {
+    data$season <- as.numeric(substr(data$match_id, 5, 8))
+  }
+
+  train_data <- data |> dplyr::filter(.data$season < gate_season)
+  gate_data  <- data |> dplyr::filter(.data$season == gate_season)
+  if (nrow(train_data) == 0L) {
+    cli::cli_abort("fit_wp_structural_temporal_variant: no rows with season < {gate_season}")
+  }
+  if (nrow(gate_data) == 0L) {
+    cli::cli_abort("fit_wp_structural_temporal_variant: no rows for gate_season {gate_season}")
+  }
+
+  # 1. Fit EP strictly on seasons < gate_season and score gate_data's exp_pts OOS
+  ep_fit <- fit_ep(train_data, params = params_ep)
+  epv_vars <- gate_data |> torp:::select_epv_model_vars()
+  abort_on_feature_na(epv_vars, "EP (fit_wp_structural_temporal_variant)")
+  X_ep <- stats::model.matrix(~ . + 0, data = epv_vars, na.action = na.pass)
+  ep_preds <- predict(ep_fit$model, X_ep)
+  if (!is.matrix(ep_preds)) ep_preds <- matrix(ep_preds, ncol = 5, byrow = TRUE)
+  colnames(ep_preds) <- c("opp_goal", "opp_behind", "behind", "goal", "no_score")
+  gate_wp <- build_wp_data(gate_data, ep_preds)
+
+  # 2. Fit structural WP strictly on seasons < gate_season
+  mdl <- fit_wp_structural(
+    train_data, pre_match = pre_match, method = method,
+    use_possession = use_possession, min_coverage = 0.70
+  )
+
+  # 3. Join gate_season pre-match strength and predict Track B + Track A OOS
+  gate_j <- torp::add_wp_prematch_strength(
+    gate_wp, pre_match, min_coverage = 0.95, drop_missing = TRUE
+  )
+  preds_full <- torp::predict_wp_structural(
+    mdl, gate_j, threat_mode = threat_mode, team_agnostic = FALSE
+  )
+  preds_neut <- torp::predict_wp_structural(
+    mdl, gate_j, threat_mode = threat_mode, team_agnostic = TRUE
+  )
+
+  list(
+    preds = preds_full,
+    preds_neutral = preds_neut,
+    labels = gate_j$label_wp,
+    meta_cols = gate_j |> dplyr::select("period", "points_diff",
+                                        "est_match_elapsed", "est_match_remaining",
+                                        "match_id"),
+    model = mdl
+  )
+}
+
 #' Repoint every formula / terms environment inside a fitted model
 #'
 #' A formula built inside a function carries that function's frame; saving the
@@ -1156,9 +1332,14 @@ train_core_models <- function(models = c("ep", "wp", "shot"),
                               wp_ep_source = c("cv", "insample"),
                               slope_gate = TRUE,
                               calibrate = TRUE,
+                              wp_structural_method = c("brownian", "xgboost"),
+                              wp_structural_threat = c("epv_shift", "exact5", "board_only"),
+                              pre_match = NULL,
                               output_dir = file.path("inst", "models", "core")) {
-  models <- match.arg(models, c("ep", "wp", "shot", "shot_v2"), several.ok = TRUE)
+  models <- match.arg(models, c("ep", "wp", "wp_structural", "shot", "shot_v2"), several.ok = TRUE)
   wp_ep_source <- match.arg(wp_ep_source, c("cv", "insample"))
+  wp_structural_method <- match.arg(wp_structural_method, c("brownian", "xgboost"))
+  wp_structural_threat <- match.arg(wp_structural_threat, c("epv_shift", "exact5", "board_only"))
 
   if (wp_ep_source == "insample" && upload) {
     cli::cli_alert_warning("wp_ep_source = 'insample' forces upload = FALSE (comparison/debug only -- the legacy train_wp_model.R semantics)")
@@ -1180,7 +1361,7 @@ train_core_models <- function(models = c("ep", "wp", "shot"),
   model_data_epv <- NULL
   ep_fit <- NULL
 
-  if (any(c("ep", "wp") %in% models) || (("wp" %in% models) && wp_ep_source == "cv")) {
+  if (any(c("ep", "wp", "wp_structural") %in% models) || (("wp" %in% models) && wp_ep_source == "cv")) {
     model_data_epv <- load_training_pbp(seasons)
   }
 
@@ -1428,6 +1609,89 @@ train_core_models <- function(models = c("ep", "wp", "shot"),
             file.path(output_dir, "wp_model.rds"))
     if (upload) torpmodels::publish_model_group("wp", output_dir)
     results$wp <- wp_meta
+  }
+
+  if ("wp_structural" %in% models) {
+    cli::cli_h2("Training Dual-Track Structural WP model ({wp_structural_method})")
+    pm_df <- if (is.null(pre_match)) load_wp_prematch_preds(seasons) else pre_match
+
+    # Filter to seasons that actually have honest pre-match coverage (e.g. 2022+)
+    epv_st <- model_data_epv
+    if (!"season" %in% names(epv_st)) {
+      epv_st$season <- as.integer(substr(as.character(epv_st$match_id), 5, 8))
+    }
+    pm_seasons <- sort(unique(epv_st$season[as.character(epv_st$match_id) %in% as.character(pm_df$match_id)]))
+    epv_st <- epv_st[epv_st$season %in% pm_seasons, , drop = FALSE]
+
+    oos_gate_ll <- NA_real_
+    oos_gate_ll_neut <- NA_real_
+    oos_slope_all <- NA_real_
+    oos_slope_q4c <- NA_real_
+    gate_season <- if (length(pm_seasons) >= 2L) max(pm_seasons) else NA_integer_
+
+    if (!is.na(gate_season)) {
+      cli::cli_h3("Structural WP temporal holdout gate (gate season {gate_season})")
+      st_temp <- fit_wp_structural_temporal_variant(
+        epv_st, pre_match = pm_df, gate_season = gate_season,
+        method = wp_structural_method, threat_mode = wp_structural_threat,
+        params_ep = ep_params()
+      )
+      ok_y <- st_temp$labels %in% c(0, 1)
+      p_f <- pmin(pmax(st_temp$preds[ok_y], 1e-6), 1 - 1e-6)
+      p_n <- pmin(pmax(st_temp$preds_neutral[ok_y], 1e-6), 1 - 1e-6)
+      y_o <- st_temp$labels[ok_y]
+      oos_gate_ll <- -mean(y_o * log(p_f) + (1 - y_o) * log(1 - p_f))
+      oos_gate_ll_neut <- -mean(y_o * log(p_n) + (1 - y_o) * log(1 - p_n))
+      cli::cli_inform(
+        "Structural WP OOS ({gate_season}): Track B (wp_full) logloss = {round(oos_gate_ll, 5)} | Track A (wp_neutral) logloss = {round(oos_gate_ll_neut, 5)}"
+      )
+
+      if (isTRUE(slope_gate)) {
+        gated <- validate_wp_temporal_slope(
+          st_temp$preds, st_temp$labels, st_temp$meta_cols,
+          threshold = 0.10, threshold_q4close = 0.25
+        )
+        oos_slope_all <- gated$slope_all
+        oos_slope_q4c <- gated$slope_q4close
+      } else {
+        oos_slope_all <- wp_gate_slope(st_temp$preds, st_temp$labels, st_temp$meta_cols, "all")
+        oos_slope_q4c <- wp_gate_slope(st_temp$preds, st_temp$labels, st_temp$meta_cols, "q4close")
+        cli::cli_alert_warning(
+          "Structural WP slope gate skipped (slope_gate = FALSE): slope_all = {round(oos_slope_all, 3)}, slope_q4close = {round(oos_slope_q4c, 3)}"
+        )
+      }
+    }
+
+    st_fit <- fit_wp_structural(
+      epv_st, pre_match = pm_df, method = wp_structural_method,
+      use_possession = FALSE, min_coverage = 0.80
+    )
+    st_meta <- torpmodels:::build_model_meta(
+      "wp_structural", pm_seasons,
+      list(
+        architecture = "dual_track_structural",
+        method = wp_structural_method,
+        threat_mode = wp_structural_threat,
+        use_possession = isTRUE(st_fit$use_possession),
+        par = if (!is.null(st_fit$par)) as.list(st_fit$par) else NULL
+      ),
+      c("home_points", "away_points", "est_match_remaining", "period", "pred_margin", "exp_pts"),
+      cv_metric = st_fit$cv_logloss,
+      n_rows = st_fit$n_rows,
+      n_matches = st_fit$n_matches,
+      extra = list(
+        script = "train_models.R",
+        gate_season = gate_season,
+        oos_gate_logloss_full = oos_gate_ll,
+        oos_gate_logloss_neutral = oos_gate_ll_neut,
+        oos_gate_slope_all = oos_slope_all,
+        oos_gate_slope_q4close = oos_slope_q4c
+      )
+    )
+    saveRDS(torpmodels:::stamp_model_meta(st_fit, st_meta),
+            file.path(output_dir, "wp_structural_mdl.rds"))
+    if (upload) torpmodels::publish_model_group("wp_structural", output_dir)
+    results$wp_structural <- st_meta
   }
 
   if ("shot" %in% models) {

@@ -7,6 +7,11 @@ test_that("normalize_model_name() returns correct mappings", {
   expect_equal(wp$file, "wp_model.rds")
   expect_equal(wp$tag, "core-models")
 
+  wp_st <- torpmodels:::normalize_model_name("wp_structural")
+  expect_equal(wp_st$file, "wp_structural_mdl.rds")
+  expect_equal(wp_st$tag, "core-models")
+  expect_equal(torpmodels:::normalize_model_name("wp_structural_mdl")$file, "wp_structural_mdl.rds")
+
   shot <- torpmodels:::normalize_model_name("shot")
   expect_equal(shot$file, "shot_ocat_mdl.rds")
 

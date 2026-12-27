@@ -7,6 +7,7 @@
 #
 # Usage (from torpmodels root):
 #   Rscript data-raw/train_models.R ep wp shot                 # canonical full retrain + upload
+#   Rscript data-raw/train_models.R wp_structural --seasons 2022 2026 --no-upload
 #   Rscript data-raw/train_models.R wp --no-upload              # local-only
 #   Rscript data-raw/train_models.R ep wp --seasons 2021 2024   # explicit window
 #   Rscript data-raw/train_models.R wp --insample-ep            # legacy comparison; never uploads
@@ -85,10 +86,10 @@ if (length(unknown_flags) > 0) {
   stop("Unknown flag(s): ", paste(unknown_flags, collapse = ", "), call. = FALSE)
 }
 
-valid_models <- c("ep", "wp", "shot", "shot_v2")
+valid_models <- c("ep", "wp", "wp_structural", "shot", "shot_v2")
 model_names <- args
 if (length(model_names) == 0) {
-  model_names <- valid_models
+  model_names <- c("ep", "wp", "shot")
 } else if (!all(model_names %in% valid_models)) {
   stop("Unknown model(s): ", paste(setdiff(model_names, valid_models), collapse = ", "),
        ". Valid: ", paste(valid_models, collapse = ", "), call. = FALSE)
