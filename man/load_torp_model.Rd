@@ -12,6 +12,7 @@ load_torp_model(model_name, force_download = FALSE, verbose = TRUE)
 \item "ep" or "ep_model" - Expected Points model
 \item "wp" or "wp_model" - Win Probability model
 \item "wp_calibration" - WP recalibration sidecar (published atomically with "wp")
+\item "wp_structural" or "wp_structural_mdl" - Dual-Track Structural WP model (torp_wp_structural)
 \item "shot" or "shot_ocat_mdl" - Shot outcome classification model
 \item "match_gams" - Sequential GAM pipeline for match predictions (production)
 \item "match_margin_calibration" - Match margin recalibration sidecar (published atomically with "match_gams")

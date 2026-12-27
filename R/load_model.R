@@ -10,6 +10,7 @@
   "ep" = "Expected Points (EP) model - XGBoost multiclass for predicting expected points from field position",
   "wp" = "Win Probability (WP) model - predicts probability of winning from game state",
   "wp_calibration" = "WP recalibration sidecar - two-parameter Platt-on-logit correction for temporal calibration drift (torpverse/docs/plans/FABLE-RECAL-PLAN.md)",
+  "wp_structural" = "Dual-Track Structural WP model (torp_wp_structural) - home-frame Brownian scoreboard + pre-match strength + post-hoc EPV threat (Track B wp_full + Track A wp_neutral)",
   "shot" = "Shot outcome model (legacy) - ordered categorical GAM for shot results",
   "shot_v2" = "Dual-Track Shot Model v2 - kicker-blind Track A (xscore_geo) + strictly causal round-by-round Track B (xscore_full)",
   "shot_v2_kicker_ratings" = "Week-by-week AFL Finishing Ratings leaderboard & trajectories from Shot Model v2",
@@ -179,6 +180,7 @@ get_models_dir <- function() {
 #'   - "ep" or "ep_model" - Expected Points model
 #'   - "wp" or "wp_model" - Win Probability model
 #'   - "wp_calibration" - WP recalibration sidecar (published atomically with "wp")
+#'   - "wp_structural" or "wp_structural_mdl" - Dual-Track Structural WP model (torp_wp_structural)
 #'   - "shot" or "shot_ocat_mdl" - Shot outcome classification model
 #'   - "match_gams" - Sequential GAM pipeline for match predictions (production)
 #'   - "match_margin_calibration" - Match margin recalibration sidecar (published atomically with "match_gams")
@@ -473,6 +475,8 @@ normalize_model_name <- function(model_name) {
     wp = list(file = "wp_model.rds", tag = "core-models"),
     wp_model = list(file = "wp_model.rds", tag = "core-models"),
     wp_calibration = list(file = "wp_calibration.rds", tag = "core-models"),
+    wp_structural = list(file = "wp_structural_mdl.rds", tag = "core-models"),
+    wp_structural_mdl = list(file = "wp_structural_mdl.rds", tag = "core-models"),
     shot = list(file = "shot_ocat_mdl.rds", tag = "core-models"),
     shot_ocat_mdl = list(file = "shot_ocat_mdl.rds", tag = "core-models"),
     shot_v2 = list(file = "shot_v2_mdl.rds", tag = "core-models"),

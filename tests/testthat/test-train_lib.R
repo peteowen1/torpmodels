@@ -1072,3 +1072,79 @@ test_that("reset_formula_envs drops a fit-time frame from saved formulas and kee
   nd <- data.frame(x = c(0.1, 0.9), z = factor(c("a", "c"), levels = letters[1:3]))
   expect_identical(predict(m2, nd), predict(m, nd))
 })
+
+test_that("train_core_models('wp_structural') runs temporal gate, saves wp_structural_mdl.rds, and aborts on gate breach", {
+  skip_if_not_installed("torp")
+  env3 <- new.env()
+  source(lib, local = env3)
+
+  fake_epv <- data.frame(
+    match_id = c(rep("CD_M20240140101", 4), rep("CD_M20250140101", 4)),
+    season = c(rep(2024L, 4), rep(2025L, 4)),
+    period = rep(4L, 8),
+    points_diff = rep(0, 8),
+    est_match_elapsed = rep(4200, 8),
+    est_match_remaining = rep(600, 8),
+    label_wp = rep(c(0, 1), 4),
+    stringsAsFactors = FALSE
+  )
+  fake_pm <- data.frame(
+    match_id = c("CD_M20240140101", "CD_M20250140101"),
+    pred_margin = c(10, -5),
+    stringsAsFactors = FALSE
+  )
+  fake_st_mdl <- structure(
+    list(method = "brownian", par = c(b0 = 0.1, log_b1 = -0.3),
+         use_possession = FALSE, cv_logloss = 0.41, n_rows = 8L, n_matches = 2L,
+         type = "structural"),
+    class = c("torp_wp_structural", "list")
+  )
+
+  env3$load_training_pbp <- function(seasons) fake_epv
+  env3$load_wp_prematch_preds <- function(seasons) fake_pm
+  env3$fit_wp_structural <- function(...) fake_st_mdl
+  env3$fit_wp_structural_temporal_variant <- function(...) {
+    list(
+      preds = c(0.2, 0.8, 0.3, 0.7),
+      preds_neutral = c(0.4, 0.6, 0.45, 0.55),
+      labels = c(0, 1, 0, 1),
+      meta_cols = fake_epv[5:8, c("period", "points_diff", "est_match_elapsed", "est_match_remaining", "match_id")],
+      model = fake_st_mdl
+    )
+  }
+
+  # (a) Gate passes -> saves wp_structural_mdl.rds and publishes group "wp_structural"
+  env3$validate_wp_temporal_slope <- function(...) {
+    list(slope_all = 1.02, slope_q4close = 1.15, se_q4close = 0.08, n_q4close = 200L)
+  }
+  pub_groups <- character(0)
+  testthat::local_mocked_bindings(
+    build_model_meta = function(model_name, ...) list(model = model_name),
+    stamp_model_meta = function(object, meta) { attr(object, "torp_meta") <- meta; object },
+    publish_model_group = function(group, ...) { pub_groups <<- c(pub_groups, group) },
+    .package = "torpmodels"
+  )
+
+  out_dir <- withr::local_tempdir()
+  res <- env3$train_core_models(
+    models = "wp_structural", seasons = 2024:2025, upload = TRUE, output_dir = out_dir
+  )
+  expect_true(file.exists(file.path(out_dir, "wp_structural_mdl.rds")))
+  expect_identical(pub_groups, "wp_structural")
+  expect_identical(res$wp_structural$model, "wp_structural")
+  saved_mdl <- readRDS(file.path(out_dir, "wp_structural_mdl.rds"))
+  expect_s3_class(saved_mdl, "torp_wp_structural")
+
+  # (b) Gate breach aborts BEFORE writing or publishing
+  env3$validate_wp_temporal_slope <- function(...) cli::cli_abort("WP temporal slope gate FAILED")
+  pub_groups <- character(0)
+  out_dir_fail <- withr::local_tempdir()
+  expect_error(
+    env3$train_core_models(
+      models = "wp_structural", seasons = 2024:2025, upload = TRUE, output_dir = out_dir_fail
+    ),
+    "FAILED"
+  )
+  expect_false(file.exists(file.path(out_dir_fail, "wp_structural_mdl.rds")))
+  expect_length(pub_groups, 0L)
+})

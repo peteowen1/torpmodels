@@ -354,3 +354,21 @@ test_that("model and manifest uploads go through .vb_safe_upload(), never a dele
   publish_model_group("wp", dir)
   expect_setequal(safe, c("wp_model.rds", "wp_calibration.rds", "models_manifest.json"))
 })
+
+test_that("publish_model_group('wp_structural') publishes wp_structural_mdl.rds independently of legacy wp", {
+  dir <- withr::local_tempdir()
+  expect_error(publish_model_group("wp_structural", dir), "wp_structural_mdl.rds")
+
+  saveRDS(structure(list(method = "brownian"), class = "torp_wp_structural"),
+          file.path(dir, "wp_structural_mdl.rds"))
+  uploaded <- character(0)
+  testthat::local_mocked_bindings(
+    .publish_asset = function(path, repo, tag, name = basename(path), ...) {
+      uploaded <<- c(uploaded, name)
+      invisible(NULL)
+    }
+  )
+  got <- publish_model_group("wp_structural", dir, update_manifest = FALSE)
+  expect_identical(got, "wp_structural_mdl.rds")
+  expect_identical(uploaded, "wp_structural_mdl.rds")
+})
